@@ -82,6 +82,12 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
+        ndk {
+            def archs = findProperty("reactNativeArchitectures")
+            if (archs) {
+                abiFilters(*archs.toString().split(",").collect { it.trim() }.findAll { it })
+            }
+        }
     }
     signingConfigs {
         debug {

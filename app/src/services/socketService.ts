@@ -8,36 +8,96 @@
  */
 
 import { io as socketIO, Socket } from 'socket.io-client';
-import { API_CONFIG } from '../config/api';
+import { API_CONFIG, getApiBaseCandidates } from '../config/api';
 
 let socket: Socket | null = null;
+let registeredUserId: string | null = null;
+let candidateIdx = 0;
+
+const listenerRegistry = new Map<string, Set<(...args: any[]) => void>>();
+
+function getSocketCandidates(): string[] {
+  return getApiBaseCandidates();
+}
+
+function attachRegisteredListeners(instance: Socket) {
+  listenerRegistry.forEach((callbacks, event) => {
+    callbacks.forEach(cb => {
+      instance.off(event, cb);
+      instance.on(event, cb);
+    });
+  });
+}
+
+function emitWithQueue(event: string, ...args: any[]) {
+  const active = connectSocket();
+  active.emit(event, ...args);
+}
+
+function createSocketInstance(baseUrl: string): Socket {
+  const instance = socketIO(baseUrl, {
+    transports: ['websocket'],
+    reconnection: true,
+    reconnectionAttempts: __DEV__ ? 2 : 10,
+    reconnectionDelay: 1500,
+    timeout: 3500,
+  });
+
+  attachRegisteredListeners(instance);
+
+  instance.on('connect', () => {
+    console.log('  ⚡ Socket.IO connected:', instance.id, '->', baseUrl);
+    if (registeredUserId) {
+      instance.emit('register-user', registeredUserId);
+    }
+  });
+
+  instance.on('disconnect', (reason: string) => {
+    console.log('  ⚡ Socket.IO disconnected:', reason);
+  });
+
+  instance.on('connect_error', (error: Error) => {
+    console.log('  ❌ Socket.IO connection error:', error.message, 'on', baseUrl);
+    const candidates = getSocketCandidates();
+    if (__DEV__ && candidateIdx + 1 < candidates.length && socket === instance) {
+      candidateIdx += 1;
+      const nextUrl = candidates[candidateIdx];
+      console.log('  🔁 Falling back Socket.IO to:', nextUrl);
+      instance.removeAllListeners();
+      instance.disconnect();
+      socket = createSocketInstance(nextUrl);
+    }
+  });
+
+  socket = instance;
+  return instance;
+}
 
 // ── Connect to Socket.IO server ──
 export const connectSocket = (): Socket => {
   if (socket?.connected) {
+    if (registeredUserId) {
+      socket.emit('register-user', registeredUserId);
+    }
     return socket;
   }
 
-  socket = socketIO(API_CONFIG.BASE_URL, {
-    transports: ['websocket'],
-    reconnection: true,
-    reconnectionAttempts: 10,
-    reconnectionDelay: 2000,
-  });
+  if (socket) {
+    return socket;
+  }
 
-  socket.on('connect', () => {
-    console.log('  ⚡ Socket.IO connected:', socket?.id);
-  });
+  const candidates = getSocketCandidates();
+  const initialUrl = candidates[candidateIdx] || API_CONFIG.BASE_URL;
+  return createSocketInstance(initialUrl);
+};
 
-  socket.on('disconnect', (reason: string) => {
-    console.log('  ⚡ Socket.IO disconnected:', reason);
-  });
-
-  socket.on('connect_error', (error: Error) => {
-    console.log('  ❌ Socket.IO connection error:', error.message);
-  });
-
-  return socket;
+export const registerSocketUser = (userId: string) => {
+  if (!userId) return;
+  registeredUserId = userId;
+  const activeSocket = connectSocket();
+  if (activeSocket.connected) {
+    activeSocket.emit('register-user', userId);
+  }
 };
 
 // ── Get current socket instance ──
@@ -45,6 +105,7 @@ export const getSocket = (): Socket | null => socket;
 
 // ── Disconnect socket ──
 export const disconnectSocket = () => {
+  candidateIdx = 0;
   if (socket) {
     socket.disconnect();
     socket = null;
@@ -138,6 +199,87 @@ export const broadcastRoomCreated = (room: any) => {
   socket?.emit('room-created', room);
 };
 
+// Broadcast newly published Social Feed post / 24h story in real time
+export const broadcastFeedPost = (post: any) => {
+  socket?.emit('feed-post-created', post);
+};
+
+export const broadcastFeedStory = (story: any) => {
+  socket?.emit('feed-story-created', story);
+};
+
+export const emitFeedPostUpdate = (post: any) => {
+  socket?.emit('feed-post-updated', post);
+};
+
+export const emitDmMessage = (message: any) => {
+  socket?.emit('dm-send', message);
+};
+
+export const emitDmTyping = (recipientId: string, senderId: string, isTyping: boolean) => {
+  socket?.emit('dm-typing', { recipientId, senderId, isTyping });
+};
+
+export const emitNotificationPush = (notification: any) => {
+  emitWithQueue('notification-push', notification);
+};
+
+// ═══════════════════════════════════════════════════
+// ── 1-ON-1 PRIVATE TWILIGHT SALON (DISCOVER) ──
+// ═══════════════════════════════════════════════════
+
+export const joinVibeQueue = (payload: any) => {
+  emitWithQueue('vibe-queue-join', payload);
+};
+
+export const leaveVibeQueue = () => {
+  socket?.emit('vibe-queue-leave');
+};
+
+export const joinDirectVibeSession = (partnerId: string, fromUser: any) => {
+  emitWithQueue('vibe-direct-join', { partnerId, fromUser });
+};
+
+export const sendVibeChat = (sessionId: string, message: any) => {
+  socket?.emit('vibe-chat', { sessionId, message });
+};
+
+export const sendVibeTyping = (sessionId: string, isTyping: boolean) => {
+  socket?.emit('vibe-typing', { sessionId, isTyping });
+};
+
+export const sendVibeReaction = (sessionId: string, emoji: string) => {
+  socket?.emit('vibe-reaction', { sessionId, emoji });
+};
+
+export const sendVibeAmbience = (sessionId: string, track: any) => {
+  socket?.emit('vibe-ambience', { sessionId, track });
+};
+
+export const sendVibeSyncDrop = (sessionId: string, card: any, msgId: string) => {
+  socket?.emit('vibe-sync-drop', { sessionId, card, msgId });
+};
+
+export const sendVibeSyncPick = (sessionId: string, msgId: string, pick: 'A' | 'B') => {
+  socket?.emit('vibe-sync-pick', { sessionId, msgId, pick });
+};
+
+export const sendVibeVoiceState = (
+  sessionId: string,
+  micActive: boolean,
+  channelType: 'text' | 'voice',
+) => {
+  socket?.emit('vibe-voice-state', { sessionId, micActive, channelType });
+};
+
+export const requestVibeReveal = (sessionId: string) => {
+  socket?.emit('vibe-reveal-request', { sessionId });
+};
+
+export const leaveVibeSession = (sessionId?: string) => {
+  socket?.emit('vibe-leave', { sessionId });
+};
+
 // ═══════════════════════════════════════════════════
 // ── CHAT & REACTIONS ──
 // ═══════════════════════════════════════════════════
@@ -191,12 +333,21 @@ export const pickTruthDare = (roomId: string, pickData: any) => {
 // ═══════════════════════════════════════════════════
 
 export const onEvent = (event: string, callback: (...args: any[]) => void) => {
-  socket?.on(event, callback);
+  let set = listenerRegistry.get(event);
+  if (!set) {
+    set = new Set();
+    listenerRegistry.set(event, set);
+  }
+  if (!set.has(callback)) {
+    set.add(callback);
+    socket?.on(event, callback);
+  }
 };
 
 export const offEvent = (
   event: string,
   callback: (...args: any[]) => void,
 ) => {
+  listenerRegistry.get(event)?.delete(callback);
   socket?.off(event, callback);
 };

@@ -7,6 +7,9 @@
 # Backend (tracked in its own repository: ghibligossip-backend)
 backend/
 
+# Local media upload backups (profiles, rooms, feed test uploads)
+/assets/
+
 # Android build outputs & cache
 **/android/build/
 **/android/app/build/

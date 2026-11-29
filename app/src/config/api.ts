@@ -18,3 +18,18 @@ export const API_CONFIG = {
   GOOGLE_ANDROID_CLIENT_ID:
     '886494126670-c1l4fr0gc2n5qngapjhgto9ks4udtssl.apps.googleusercontent.com',
 };
+
+/**
+ * Returns ordered candidate backend base URLs:
+ * local dev endpoints first in __DEV__, followed by Render cloud URL.
+ */
+export function getApiBaseCandidates(): string[] {
+  if (__DEV__) {
+    return [
+      'http://localhost:5000',
+      'http://10.0.2.2:5000',
+      API_CONFIG.BASE_URL,
+    ];
+  }
+  return [API_CONFIG.BASE_URL];
+}

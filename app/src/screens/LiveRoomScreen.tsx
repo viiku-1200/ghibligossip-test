@@ -27,6 +27,7 @@ import {
   Platform,
   ScrollView,
   Modal,
+  Image,
 } from 'react-native';
 import {
   connectSocket,
@@ -60,8 +61,28 @@ import {
   callPeer,
   requestAudioPermission,
 } from '../services/webrtcService';
+import DraggableAudience from '../metaverse/galaverse/DraggableAudience';
+import AudienceControlsPanel, { AudienceMode } from '../metaverse/galaverse/AudienceControlsPanel';
+import { resolveStage3DTemplate } from '../types/stages';
 
 const { width } = Dimensions.get('window');
+
+const STAGE_3D_AUDIENCE = [
+  { id: 1, xRatio: 0.03, yOffset: 76, z: 1 },
+  { id: 2, xRatio: 0.21, yOffset: 62, z: 1 },
+  { id: 3, xRatio: 0.39, yOffset: 78, z: 2 },
+  { id: 4, xRatio: 0.58, yOffset: 64, z: 1 },
+  { id: 5, xRatio: 0.76, yOffset: 74, z: 2 },
+];
+
+const REACTION_AUDIENCE_POSE: Record<string, AudienceMode> = {
+  '❤️': 'cheer',
+  '🔥': 'dance',
+  '👏': 'cheer',
+  '🤣': 'special',
+  '💎': 'special',
+  '🎉': 'dance',
+};
 
 interface LiveRoomScreenProps {
   roomId: string;
@@ -168,12 +189,17 @@ export default function LiveRoomScreen({ roomId, roomData, onBack }: LiveRoomScr
   const [giftBanner, setGiftBanner] = useState<{ sender: string; gift: string; emoji: string } | null>(null);
   const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([]);
   const [roomInfo, setRoomInfo] = useState<any>(roomData || null);
+  const [audienceMode, setAudienceMode] = useState<AudienceMode>(
+    roomData?.audienceMode || 'auto',
+  );
+  const [stageExpanded, setStageExpanded] = useState(false);
 
   // Check if current user is host
   const hostId = roomData?.host?._id || roomData?.host || roomInfo?.host?._id || roomInfo?.host;
   const isHost = Boolean(hostId && hostId === currentUser?._id) || (roomData?.isHost === true);
 
   const chatRef = useRef<FlatList>(null);
+  const audiencePositions = useRef<Record<number, { x: number; y: number }>>({});
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const speakerGlow = useRef(new Animated.Value(0.4)).current;
   const bannerFade = useRef(new Animated.Value(0)).current;
@@ -259,10 +285,10 @@ export default function LiveRoomScreen({ roomId, roomData, onBack }: LiveRoomScr
       });
     }
 
-    // Fetch latest room info
+    // Fetch latest room info (preserve frontend 2D/3D stage metadata)
     roomAPI.getRoom(roomId).then(res => {
       if (res.success && res.room) {
-        setRoomInfo(res.room);
+        setRoomInfo((prev: any) => ({ ...prev, ...res.room }));
         if (res.room.participants) {
           setParticipantCount(Math.max(res.room.participants.length, 1));
         }
@@ -587,10 +613,21 @@ export default function LiveRoomScreen({ roomId, roomData, onBack }: LiveRoomScr
     ]);
   };
 
+  const is3DRoom = roomInfo?.roomFormat === '3d';
+  const stage3D = resolveStage3DTemplate(roomInfo?.sceneTemplate, roomInfo?.type);
+  const stageHeight = stageExpanded ? 310 : 215;
+
   // ── Send Reaction ──
   const handleSendReaction = (emoji: string) => {
     socketSendReaction(roomId, { emoji, sender: currentUser?.name });
     triggerFloatingReaction(emoji);
+    if (is3DRoom && REACTION_AUDIENCE_POSE[emoji]) {
+      const targetPose = REACTION_AUDIENCE_POSE[emoji];
+      setAudienceMode(targetPose);
+      setTimeout(() => {
+        setAudienceMode(roomInfo?.audienceMode || 'auto');
+      }, 2600);
+    }
   };
 
   // ── Send Gift ──
@@ -687,8 +724,13 @@ export default function LiveRoomScreen({ roomId, roomData, onBack }: LiveRoomScr
             </View>
             <View style={styles.liveRow}>
               <Animated.View style={[styles.liveDot, { transform: [{ scale: pulseAnim }] }]} />
-              <Text style={styles.liveLabel}>LIVE</Text>
+              <Text style={styles.liveLabel}>{is3DRoom ? '3D LIVE' : 'LIVE'}</Text>
               <Text style={styles.countLabel}>👥 {participantCount} online</Text>
+              {roomInfo?.roomCode ? (
+                <View style={styles.codePill}>
+                  <Text style={styles.codePillText}>🔑 {roomInfo.roomCode}</Text>
+                </View>
+              ) : null}
             </View>
           </View>
 
@@ -716,6 +758,66 @@ export default function LiveRoomScreen({ roomId, roomData, onBack }: LiveRoomScr
             </TouchableOpacity>
           )}
         </View>
+
+        {/* ── 3D Metaverse Anime Stage & Draggable Audience (Only in 3D Rooms) ── */}
+        {is3DRoom && (
+          <View style={[styles.stageArena, { height: stageHeight }]}>
+            <Image source={stage3D.backdrop} style={styles.stageBackdrop} />
+            <View style={styles.stageScrim} />
+
+            {/* Stage Info Overlay */}
+            <View style={styles.stageTopBar}>
+              <View style={styles.stageBadge}>
+                <Text style={styles.stageBadgeText}>
+                  🏛️ 3D · {stage3D.name.toUpperCase()}
+                </Text>
+                {stage3D.isVip && (
+                  <View style={styles.stageVipChip}>
+                    <Text style={styles.stageVipText}>👑 VIP</Text>
+                  </View>
+                )}
+              </View>
+
+              <TouchableOpacity
+                style={styles.expandStageBtn}
+                onPress={() => setStageExpanded(prev => !prev)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.expandStageText}>
+                  {stageExpanded ? '⤡ Compact' : '⤢ Expand'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Draggable Animated 3D Audience Crowd */}
+            {STAGE_3D_AUDIENCE.map((slot, idx) => {
+              const avatarSize = stageExpanded ? 114 : 88;
+              const initialY = Math.max(
+                26,
+                stageHeight - slot.yOffset - (stageExpanded ? 32 : 12),
+              );
+              return (
+                <DraggableAudience
+                  key={`${slot.id}_${stageExpanded ? 'exp' : 'cmp'}`}
+                  id={slot.id}
+                  mode={audienceMode}
+                  size={avatarSize}
+                  initialX={Math.round(width * slot.xRatio)}
+                  initialY={initialY}
+                  zIndex={slot.z + idx}
+                  allPositions={audiencePositions}
+                  roomWidth={width}
+                  roomHeight={stageHeight}
+                />
+              );
+            })}
+
+            <AudienceControlsPanel
+              activeMode={audienceMode}
+              onModeChange={setAudienceMode}
+            />
+          </View>
+        )}
 
         {/* ── Active Voice Stage ── */}
         <View style={styles.speakerStage}>
@@ -1478,4 +1580,96 @@ const styles = StyleSheet.create({
   giftEmoji: { fontSize: 36, marginBottom: 6 },
   giftName: { fontSize: 13, fontWeight: '700', color: '#fff' },
   giftCost: { fontSize: 12, fontWeight: '800', color: '#ffd700', marginTop: 4 },
+
+  // Private Code & 3D Metaverse Stage Arena
+  codePill: {
+    marginLeft: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: 'rgba(223, 186, 115, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(223, 186, 115, 0.45)',
+  },
+  codePillText: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#dfba73',
+    letterSpacing: 0.6,
+  },
+  stageArena: {
+    width: '100%',
+    position: 'relative',
+    overflow: 'hidden',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(223, 186, 115, 0.25)',
+    backgroundColor: '#05050a',
+  },
+  stageBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  stageScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(6, 6, 14, 0.34)',
+  },
+  stageTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    zIndex: 30,
+  },
+  stageBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    backgroundColor: 'rgba(7, 7, 14, 0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(223, 186, 115, 0.4)',
+  },
+  stageBadgeText: {
+    color: '#dfba73',
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  stageVipChip: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+    backgroundColor: 'rgba(255, 209, 102, 0.2)',
+  },
+  stageVipText: {
+    color: '#ffd166',
+    fontSize: 8.5,
+    fontWeight: '900',
+  },
+  expandStageBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    backgroundColor: 'rgba(7, 7, 14, 0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 229, 255, 0.45)',
+  },
+  expandStageText: {
+    color: '#00e5ff',
+    fontSize: 10,
+    fontWeight: '800',
+  },
 });
